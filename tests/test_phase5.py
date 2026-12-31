@@ -142,7 +142,7 @@ def test_summary_matches_vs_naive_cis():
         pytest.skip("run python -m src.evaluate first")
     from src.evaluate import verdict
     from src.report import comparison_line
-    text = summary.read_text()
+    text = summary.read_text(encoding="utf-8")
     vs = pd.read_csv(vs_path)
     for _, r in vs.iterrows():
         assert r.verdict == verdict(r.ci95_low, r.ci95_high, r.p_holm), f"stored verdict disagrees: {r.to_dict()}"

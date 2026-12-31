@@ -3,6 +3,7 @@
 
 Run:  python -m pytest -q tests/test_phase8.py
 """
+import hashlib
 import re
 from datetime import datetime
 
@@ -87,10 +88,10 @@ def test_persona_rules_and_thresholds():
 @pytest.mark.skipif(not (T / "persona_thresholds.json").exists(), reason="run python -m src.explain first")
 def test_persona_shares_reported_and_balanced():
     import json
-    thr = json.loads((T / "persona_thresholds.json").read_text())
+    thr = json.loads((T / "persona_thresholds.json").read_text(encoding="utf-8"))
     assert set(thr["shares"]) == set(PERSONAS) and sum(thr["shares"].values()) == pytest.approx(1.0)
     big = max(thr["shares"].values())
-    text = (config.REPORTS_DIR / "explain_summary.md").read_text()
+    text = (config.REPORTS_DIR / "explain_summary.md").read_text(encoding="utf-8")
     assert big <= 0.45 or "> 45%" in text                              # either balanced or explained
 
 
@@ -98,12 +99,15 @@ def test_persona_shares_reported_and_balanced():
 @pytest.mark.skipif(not (T / "vs_naive_30seed.csv").exists(), reason="30-seed evaluation not run yet")
 def test_preregistration_precedes_30_seed_results():
     pre = config.REPORTS_DIR / "preregistration.md"
-    stamp = re.search(r"\*\*Registered:\*\* (\S+)", pre.read_text()).group(1)
+    stamp = re.search(r"\*\*Registered:\*\* (\S+)", pre.read_text(encoding="utf-8")).group(1)
     registered = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z").timestamp()
     first_ext_model = min(p.stat().st_mtime for s in range(47, 72) for k in config.EXTENDED_DATASETS
                           for p in (config.MODELS_DIR / f"s{s}" / k).rglob("*.joblib"))
     assert registered < first_ext_model < (T / "vs_naive_30seed.csv").stat().st_mtime
-    assert pre.stat().st_mtime < first_ext_model
+    # A checkout gives the tracked file a new mtime and may convert LF to CRLF on Windows.
+    # Compare the registered content using the original LF byte form.
+    expected_hash = (config.LOGS_DIR / "preregistration.sha256").read_text(encoding="utf-8").split()[0]
+    assert hashlib.sha256(pre.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == expected_hash
 
 
 @pytest.mark.skipif(not (T / "vs_naive_30seed.csv").exists(), reason="30-seed evaluation not run yet")
@@ -116,7 +120,7 @@ def test_30_seed_table_has_raw_and_holm_p():
     for _, r in v.iterrows():
         assert r.verdict == verdict(r.ci95_low, r.ci95_high, r.p_holm)
     from src.report import comparison_line
-    text = (config.REPORTS_DIR / "phase5_summary.md").read_text()
+    text = (config.REPORTS_DIR / "phase5_summary.md").read_text(encoding="utf-8")
     for _, r in v.iterrows():
         assert comparison_line(r) in text
 
@@ -124,12 +128,20 @@ def test_30_seed_table_has_raw_and_holm_p():
 # ----- README is generated and reproducible -----
 @pytest.mark.skipif(not (T / "cost_crossover.csv").exists(), reason="run the pipeline first")
 def test_readme_block_is_generated_and_reproducible():
-    from src.report import END, README, START, readme_block, readme_runtimes_block
+    from src.report import END, README, RT_END, RT_START, START, readme_block, readme_runtimes_block
     block = readme_block()
     assert block == readme_block()                                     # deterministic
-    text = README.read_text()
+    text = README.read_text(encoding="utf-8")
     assert block in text, "README §5 is stale: run python -m src.report"
-    assert readme_runtimes_block() in text, "README §2 runtimes are stale: run python -m src.report"
+    actual_runtimes = RT_START + text.split(RT_START, 1)[1].split(RT_END, 1)[0] + RT_END
+    # Stage logs are ignored by git, so a fresh checkout can verify only the rows backed by committed inputs.
+    missing_logs = [f"logs/{name}.log" for name in ("data", "eda", "split", "simulate", "explain")
+                    if not (config.LOGS_DIR / f"{name}.log").exists()]
+    def available_rows(block):
+        return "\n".join(line for line in block.splitlines()
+                         if not any(path in line for path in missing_logs))
+    assert available_rows(readme_runtimes_block()) == available_rows(actual_runtimes), (
+        "README §2 runtimes are stale for the available logs: run python -m src.report")
     table = text.split("## 2. Run order")[1].split("<!-- AUTO-RUNTIMES:START -->")[0]
     assert not any(u in table for u in (" min |", " s |", " h |")), "hand-typed runtimes left in the §2 table"
     between = text.split(START, 1)[1].split(END, 1)[0]
